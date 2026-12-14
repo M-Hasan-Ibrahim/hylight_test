@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 interface Photo {
@@ -36,6 +36,13 @@ export default function PhotoDetails({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const panelRef = useRef<HTMLElement>(null);
+
+  // Bring the panel into view when it mounts or a different photo is
+  // selected. Keyed on photo.id only, so adding comments never scrolls.
+  useEffect(() => {
+    panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [photo.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -103,7 +110,10 @@ export default function PhotoDetails({
   }
 
   return (
-    <section className="mt-6 overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+    <section
+      ref={panelRef}
+      className="mt-6 scroll-mt-6 overflow-hidden rounded-xl border border-slate-800 bg-slate-900"
+    >
       <div className="flex items-center justify-between border-b border-slate-800 p-5">
         <div>
           <h2 className="text-xl font-semibold text-white">
