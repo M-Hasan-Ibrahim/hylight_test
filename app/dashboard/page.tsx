@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import SignOutButton from "./sign-out-button";
 import PhotoUploader from "./photo-uploader";
+import PhotoMap from "./photo-map";
 
 // With cacheComponents enabled, reading cookies (the Supabase session) must
 // happen behind a <Suspense> boundary, so the page shell prerenders and the
@@ -51,13 +52,7 @@ async function Dashboard() {
 
       <div className="mt-12">
         <PhotoUploader userId={user.id} />
-
-        <div className="mt-8 rounded-xl border border-slate-800 bg-slate-900 p-8">
-          <h2 className="text-xl font-semibold">Your photo map</h2>
-          <p className="mt-2 text-slate-400">
-            Your interactive map will appear here.
-          </p>
-        </div>
+        <PhotoMap />
       </div>
     </>
   );
