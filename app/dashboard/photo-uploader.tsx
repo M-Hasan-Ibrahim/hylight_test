@@ -4,11 +4,14 @@
 import { useState } from "react";
 import exifr from "exifr";
 import { createClient } from "@/lib/supabase/client";
+import { requestAiDescription } from "@/lib/photos/request-ai-description";
 
 interface UploadResult {
   name: string;
   success: boolean;
   message: string;
+  /** AI outcome, reported separately: a failed AI call is not a failed upload. */
+  ai?: { success: boolean; message: string };
 }
 
 interface PhotoUploaderProps {
@@ -69,7 +72,10 @@ export default function PhotoUploader({ userId }: PhotoUploaderProps) {
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
 
-      setProgress(`Processing ${i + 1}/${files.length}: ${file.name}`);
+      const step = (label: string) =>
+        setProgress(`${i + 1}/${files.length} ${file.name}: ${label}`);
+
+      step("Checking file...");
 
       try {
         // Validate file type
@@ -86,6 +92,7 @@ export default function PhotoUploader({ userId }: PhotoUploaderProps) {
         }
 
         // Extract GPS coordinates from EXIF metadata
+        step("Extracting GPS...");
         const gps = await exifr.gps(file);
 
         if (
@@ -102,6 +109,7 @@ export default function PhotoUploader({ userId }: PhotoUploaderProps) {
           `${userId}/${crypto.randomUUID()}-${safeName}`;
 
         // Upload original image to private Supabase Storage
+        step("Uploading image...");
         const { error: uploadError } = await supabase.storage
           .from("photos")
           .upload(storagePath, file, {
@@ -111,15 +119,17 @@ export default function PhotoUploader({ userId }: PhotoUploaderProps) {
 
         if (uploadError) throw uploadError;
 
-        // Save metadata in PostgreSQL
-        const { error: databaseError } = await supabase
+        // Save metadata in PostgreSQL (return the new id for AI analysis)
+        const { data: inserted, error: databaseError } = await supabase
           .from("photos")
           .insert({
             user_id: userId,
             storage_path: storagePath,
             latitude: gps.latitude,
             longitude: gps.longitude,
-          });
+          })
+          .select("id")
+          .single();
 
         // Clean up the uploaded file if database insertion fails
         if (databaseError) {
@@ -130,10 +140,24 @@ export default function PhotoUploader({ userId }: PhotoUploaderProps) {
           throw databaseError;
         }
 
+        // The upload has succeeded at this point. AI errors are reported
+        // separately and never undo or fail the upload.
+        step("Generating AI description...");
+        let ai: UploadResult["ai"];
+        try {
+          const description = await requestAiDescription(inserted.id);
+          ai = { success: true, message: description };
+        } catch (aiError) {
+          console.error(`AI description failed for ${file.name}:`, aiError);
+          ai = { success: false, message: describeError(aiError) };
+        }
+
+        step("Completed.");
         uploadResults.push({
           name: file.name,
           success: true,
           message: `Uploaded successfully (${gps.latitude.toFixed(5)}, ${gps.longitude.toFixed(5)})`,
+          ai,
         });
       } catch (error) {
         console.error(`Upload failed for ${file.name}:`, error);
@@ -246,6 +270,17 @@ export default function PhotoUploader({ userId }: PhotoUploaderProps) {
               >
                 {result.message}
               </p>
+              {result.ai && (
+                <p
+                  className={`mt-1 text-xs ${
+                    result.ai.success ? "text-slate-300" : "text-amber-400"
+                  }`}
+                >
+                  {result.ai.success
+                    ? `AI description: ${result.ai.message}`
+                    : `AI description not generated: ${result.ai.message}`}
+                </p>
+              )}
             </div>
           ))}
         </div>

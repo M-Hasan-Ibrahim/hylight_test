@@ -3,6 +3,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { requestAiDescription } from "@/lib/photos/request-ai-description";
+import { PHOTOS_UPLOADED_EVENT } from "./photo-uploader";
 
 interface Photo {
   id: string;
@@ -39,7 +41,42 @@ export default function PhotoDetails({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  // Description generated in this panel, tied to its photo so switching
+  // photos falls back to that photo's stored description.
+  const [generated, setGenerated] = useState<{
+    photoId: string;
+    text: string;
+  } | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<{
+    photoId: string;
+    message: string;
+  } | null>(null);
   const commentsRef = useRef<HTMLDivElement>(null);
+
+  const aiDescription =
+    generated?.photoId === photo.id ? generated.text : photo.ai_description;
+  const aiErrorMessage =
+    aiError?.photoId === photo.id ? aiError.message : "";
+
+  async function handleGenerateDescription() {
+    const photoId = photo.id;
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const text = await requestAiDescription(photoId);
+      setGenerated({ photoId, text });
+      // Reload map markers so the popup shows the new description too.
+      window.dispatchEvent(new Event(PHOTOS_UPLOADED_EVENT));
+    } catch (err) {
+      setAiError({
+        photoId,
+        message: err instanceof Error ? err.message : "AI description failed.",
+      });
+    } finally {
+      setAiLoading(false);
+    }
+  }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Comment action: scroll to the comments and focus the textarea. Runs when
@@ -149,16 +186,38 @@ export default function PhotoDetails({
             {photo.longitude.toFixed(6)}
           </p>
 
-          {photo.ai_description && (
-            <div className="mt-4 rounded-lg bg-slate-800 p-4">
-              <h3 className="text-sm font-semibold text-white">
-                AI description
-              </h3>
-              <p className="mt-2 text-sm text-slate-300">
-                {photo.ai_description}
+          <div className="mt-4 rounded-lg border border-slate-700 bg-slate-800 p-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+              AI description
+            </h3>
+
+            {aiDescription ? (
+              <p className="mt-2 text-sm leading-relaxed text-slate-200">
+                {aiDescription}
               </p>
-            </div>
-          )}
+            ) : (
+              <div className="mt-2">
+                <p className="text-sm text-slate-400">
+                  No description has been generated for this photograph yet.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleGenerateDescription}
+                  disabled={aiLoading}
+                  className="mt-3 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {aiLoading
+                    ? "Generating AI description..."
+                    : aiErrorMessage
+                      ? "Retry AI description"
+                      : "Generate AI description"}
+                </button>
+                {aiErrorMessage && (
+                  <p className="mt-2 text-sm text-red-400">{aiErrorMessage}</p>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         <div ref={commentsRef} className="scroll-mt-4">

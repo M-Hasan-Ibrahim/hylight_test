@@ -385,7 +385,21 @@ export default function PhotoMap({ userId }: { userId: string }) {
         commentButton.addEventListener("click", openComments);
 
         actions.append(commentButton);
-        content.append(image, title, actions);
+        content.append(image, title);
+
+        if (properties.ai_description) {
+          const description = document.createElement("p");
+          description.textContent = properties.ai_description;
+          description.style.margin = "0 0 8px";
+          description.style.fontSize = "12px";
+          description.style.lineHeight = "1.4";
+          description.style.color = "#334155";
+          description.style.maxHeight = "100px";
+          description.style.overflowY = "auto";
+          content.append(description);
+        }
+
+        content.append(actions);
 
         activePopup?.remove();
         activePopup = new Popup({ offset: 15, maxWidth: "280px" })
