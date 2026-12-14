@@ -6,9 +6,33 @@ import {
   Map as MapLibreMap,
   NavigationControl,
   Popup,
+  setWorkerUrl,
   type GeoJSONSource,
 } from "maplibre-gl";
 import { createClient } from "@/lib/supabase/client";
+
+// MapLibre derives its worker URL from its own import.meta.url, which is not
+// an http(s) URL inside a Turbopack bundle, so the worker fails to load.
+// Point it at the worker file explicitly; this runs at module load, before
+// any Map is created.
+setWorkerUrl(
+  new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url).toString()
+);
+
+const isDev = process.env.NODE_ENV !== "production";
+
+/** Readable message for Supabase/PostgREST errors (plain objects). */
+function describeError(error: {
+  message?: string;
+  code?: string;
+  details?: string | null;
+  hint?: string | null;
+}): string {
+  const base = error.code
+    ? `[${error.code}] ${error.message ?? "Request failed"}`
+    : error.message ?? "Request failed";
+  return [base, error.details, error.hint].filter(Boolean).join(" — ");
+}
 
 interface PhotoProperties {
   id: string;
@@ -36,6 +60,11 @@ interface Bounds {
 
 const WORLD: Bounds = { west: -180, south: -90, east: 180, north: 90 };
 
+// get_photos_in_bounds builds a geography envelope. PostGIS rejects edges of
+// 180° ("Antipodal edge detected") and wide geography boxes do not match the
+// visible rectangle, so the RPC is only used for views narrower than this.
+const MAX_RPC_SPAN_DEGREES = 90;
+
 const clamp = (value: number, min: number, max: number) =>
   Math.min(Math.max(value, min), max);
 
@@ -60,7 +89,8 @@ export default function PhotoMap() {
   const mapRef = useRef<MapLibreMap | null>(null);
 
   const [loading, setLoading] = useState(true);
-  const [photoCount, setPhotoCount] = useState(0);
+  // null = unknown (request failed), so the badge never shows a false "0".
+  const [photoCount, setPhotoCount] = useState<number | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -71,14 +101,38 @@ export default function PhotoMap() {
     let initialFitDone = false;
     let latestRequest = 0;
 
-    const map = new MapLibreMap({
-      container: containerRef.current,
-      style: "https://tiles.openfreemap.org/styles/liberty",
-      center: [6.77, 48.873],
-      zoom: 11,
-    });
+    let map: MapLibreMap;
+    try {
+      map = new MapLibreMap({
+        container: containerRef.current,
+        style: "https://tiles.openfreemap.org/styles/liberty",
+        center: [6.77, 48.873],
+        zoom: 11,
+      });
+    } catch (err) {
+      // e.g. WebGL unavailable
+      console.error("Map initialization failed:", err);
+      // Reporting a failure of the external MapLibre/WebGL system; runs once.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setError(
+        `Map could not be initialized: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      setLoading(false);
+      return;
+    }
 
     mapRef.current = map;
+
+    // Style, tile, source and worker errors
+    map.on("error", (event) => {
+      if (disposed) return;
+      const message = event.error?.message ?? "Unknown map error";
+      if (isDev) console.error("MapLibre error:", event.error ?? event);
+      setError(`Map error: ${message}`);
+      setLoading(false);
+    });
 
     map.addControl(new NavigationControl(), "top-right");
 
@@ -232,28 +286,53 @@ export default function PhotoMap() {
           .addTo(map);
       });
 
-      // Load photos inside the visible map boundaries. The first load covers
-      // the whole world so the map can frame all photographs, wherever they are.
+      // First load: read up to 500 photos directly (RLS still applies) so the
+      // map can frame all of them. Later loads: PostGIS bounding-box RPC for
+      // the visible area, unless the view is too wide for a geography box.
       async function loadPhotos() {
         const requestId = ++latestRequest;
         const bounds = initialFitDone ? toQueryBounds(map) : WORLD;
+        const useRpc =
+          initialFitDone &&
+          bounds.east - bounds.west < MAX_RPC_SPAN_DEGREES &&
+          bounds.north - bounds.south < MAX_RPC_SPAN_DEGREES;
 
-        const { data, error: queryError } = await supabase
-          .rpc("get_photos_in_bounds", {
-            p_west: bounds.west,
-            p_south: bounds.south,
-            p_east: bounds.east,
-            p_north: bounds.north,
-            p_limit: 500,
-          });
+        const { data, error: queryError } = useRpc
+          ? await supabase.rpc("get_photos_in_bounds", {
+              p_west: bounds.west,
+              p_south: bounds.south,
+              p_east: bounds.east,
+              p_north: bounds.north,
+              p_limit: 500,
+            })
+          : await supabase
+              .from("photos")
+              .select(
+                "id, user_id, storage_path, latitude, longitude, ai_description, created_at"
+              )
+              .order("created_at", { ascending: false })
+              .limit(500);
 
         // Ignore stale responses from earlier, slower requests.
         if (disposed || requestId !== latestRequest) return;
 
         if (queryError) {
-          setError(queryError.message);
+          console.error(
+            `Photo query failed (${useRpc ? "get_photos_in_bounds" : "photos table"}):`,
+            queryError,
+            useRpc ? bounds : ""
+          );
+          setError(`Could not load photos: ${describeError(queryError)}`);
+          setPhotoCount(null);
           setLoading(false);
           return;
+        }
+
+        if (isDev) {
+          console.debug(
+            `Loaded ${(data ?? []).length} photos via ${useRpc ? "RPC" : "table"}`,
+            bounds
+          );
         }
 
         const photos = (data ?? []) as PhotoRow[];
@@ -340,7 +419,7 @@ export default function PhotoMap() {
         </div>
 
         <span className="rounded-full bg-blue-500/10 px-3 py-1 text-sm text-blue-400">
-          {photoCount} photos
+          {photoCount === null ? "—" : photoCount} photos
         </span>
       </div>
 
