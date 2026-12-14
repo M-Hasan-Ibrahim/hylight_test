@@ -52,7 +52,7 @@ async function Dashboard() {
 
       <div className="mt-12">
         <PhotoUploader userId={user.id} />
-        <PhotoMap />
+        <PhotoMap userId={user.id} />
       </div>
     </>
   );

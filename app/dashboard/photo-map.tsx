@@ -5,11 +5,11 @@ import { useEffect, useRef, useState } from "react";
 import {
   Map as MapLibreMap,
   NavigationControl,
-  Popup,
   setWorkerUrl,
   type GeoJSONSource,
 } from "maplibre-gl";
 import { createClient } from "@/lib/supabase/client";
+import PhotoDetails from "./photo-details";
 
 // MapLibre derives its worker URL from its own import.meta.url, which is not
 // an http(s) URL inside a Turbopack bundle, so the worker fails to load.
@@ -84,7 +84,7 @@ function toQueryBounds(map: MapLibreMap): Bounds {
   };
 }
 
-export default function PhotoMap() {
+export default function PhotoMap({ userId }: { userId: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
 
@@ -92,6 +92,16 @@ export default function PhotoMap() {
   // null = unknown (request failed), so the badge never shows a false "0".
   const [photoCount, setPhotoCount] = useState<number | null>(null);
   const [error, setError] = useState("");
+
+
+  const [selectedPhoto, setSelectedPhoto] = useState<{
+    id: string;
+    storage_path: string;
+    imageUrl: string;
+    ai_description: string | null;
+    latitude: number;
+    longitude: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -228,7 +238,6 @@ export default function PhotoMap() {
           });
       });
 
-      // Open the photograph when an individual marker is clicked
       map.on("click", "photo-points", async (event) => {
         const feature = map.queryRenderedFeatures(event.point, {
           layers: ["photo-points"],
@@ -237,6 +246,7 @@ export default function PhotoMap() {
         if (!feature) return;
 
         const properties = feature.properties as PhotoProperties;
+
         const coordinates = (
           feature.geometry as GeoJSON.Point
         ).coordinates as [number, number];
@@ -252,39 +262,16 @@ export default function PhotoMap() {
           return;
         }
 
-        // Build popup safely using DOM elements
-        const content = document.createElement("div");
-
-        const title = document.createElement("p");
-        title.textContent = properties.storage_path.split("/").pop() ?? "Photo";
-        title.style.fontWeight = "600";
-        title.style.marginBottom = "8px";
-
-        const image = document.createElement("img");
-        image.src = data.signedUrl;
-        image.alt = "Uploaded aerial photograph";
-        image.style.width = "240px";
-        image.style.maxHeight = "180px";
-        image.style.objectFit = "cover";
-        image.style.borderRadius = "8px";
-
-        content.append(title, image);
-
-        if (properties.ai_description) {
-          const description = document.createElement("p");
-          description.textContent = properties.ai_description;
-          description.style.marginTop = "8px";
-          content.append(description);
-        }
-
-        new Popup({
-          offset: 15,
-          maxWidth: "280px",
-        })
-          .setLngLat(coordinates)
-          .setDOMContent(content)
-          .addTo(map);
+        setSelectedPhoto({
+          id: properties.id,
+          storage_path: properties.storage_path,
+          imageUrl: data.signedUrl,
+          ai_description: properties.ai_description,
+          latitude: coordinates[1],
+          longitude: coordinates[0],
+        });
       });
+
 
       // First load: read up to 500 photos directly (RLS still applies) so the
       // map can frame all of them. Later loads: PostGIS bounding-box RPC for
@@ -439,6 +426,16 @@ export default function PhotoMap() {
         ref={containerRef}
         className="h-[550px] w-full"
       />
+
+
+      {selectedPhoto && (
+        <PhotoDetails
+          photo={selectedPhoto}
+          userId={userId}
+          onClose={() => setSelectedPhoto(null)}
+        />
+      )}
+
     </section>
   );
 }
