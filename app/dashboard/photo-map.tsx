@@ -5,11 +5,13 @@ import { useEffect, useRef, useState } from "react";
 import {
   Map as MapLibreMap,
   NavigationControl,
+  Popup,
   setWorkerUrl,
   type GeoJSONSource,
 } from "maplibre-gl";
 import { createClient } from "@/lib/supabase/client";
 import PhotoDetails from "./photo-details";
+import { PHOTOS_UPLOADED_EVENT } from "./photo-uploader";
 
 // MapLibre derives its worker URL from its own import.meta.url, which is not
 // an http(s) URL inside a Turbopack bundle, so the worker fails to load.
@@ -89,9 +91,50 @@ export default function PhotoMap({ userId }: { userId: string }) {
   const mapRef = useRef<MapLibreMap | null>(null);
 
   const [loading, setLoading] = useState(true);
+  // Total photos the user can access (exact DB count, not just the viewport).
   // null = unknown (request failed), so the badge never shows a false "0".
   const [photoCount, setPhotoCount] = useState<number | null>(null);
+  const [countError, setCountError] = useState("");
   const [error, setError] = useState("");
+  // Bumped on every Comment click so the panel scrolls to comments again.
+  const [commentFocusKey, setCommentFocusKey] = useState(0);
+
+  // Exact total count: on mount (dashboard open/refresh) and after uploads.
+  // Not tied to map movement, so panning never re-queries it.
+  useEffect(() => {
+    const supabase = createClient();
+    let cancelled = false;
+
+    async function refreshCount() {
+      const { count, error: countQueryError } = await supabase
+        .from("photos")
+        .select("id", { count: "exact", head: true });
+
+      if (cancelled) return;
+
+      if (countQueryError || count === null) {
+        console.error("Photo count query failed:", countQueryError);
+        setPhotoCount(null);
+        setCountError(
+          `Could not count photos: ${
+            countQueryError ? describeError(countQueryError) : "no count returned"
+          }`
+        );
+        return;
+      }
+
+      setPhotoCount(count);
+      setCountError("");
+    }
+
+    void refreshCount();
+    window.addEventListener(PHOTOS_UPLOADED_EVENT, refreshCount);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(PHOTOS_UPLOADED_EVENT, refreshCount);
+    };
+  }, []);
 
 
   const [selectedPhoto, setSelectedPhoto] = useState<{
@@ -110,6 +153,8 @@ export default function PhotoMap({ userId }: { userId: string }) {
     let disposed = false;
     let initialFitDone = false;
     let latestRequest = 0;
+    let activePopup: Popup | null = null;
+    let reloadMarkers: (() => void) | null = null;
 
     let map: MapLibreMap;
     try {
@@ -134,6 +179,19 @@ export default function PhotoMap({ userId }: { userId: string }) {
     }
 
     mapRef.current = map;
+
+    // Liberty's POI layers use each POI's class as its icon name; some
+    // classes (e.g. "gate") have no sprite icon. Register a transparent 1x1
+    // placeholder so those POIs keep their labels without warnings.
+    map.on("styleimagemissing", (event) => {
+      if (!map.hasImage(event.id)) {
+        map.addImage(event.id, {
+          width: 1,
+          height: 1,
+          data: new Uint8Array(4),
+        });
+      }
+    });
 
     // Style, tile, source and worker errors
     map.on("error", (event) => {
@@ -190,6 +248,10 @@ export default function PhotoMap({ userId }: { userId: string }) {
         filter: ["has", "point_count"],
         layout: {
           "text-field": "{point_count_abbreviated}",
+          // Without text-font MapLibre requests its default
+          // "Open Sans Regular,Arial Unicode MS Regular", which OpenFreeMap
+          // does not serve (404). Liberty's own labels use Noto Sans.
+          "text-font": ["Noto Sans Bold"],
           "text-size": 13,
         },
         paint: {
@@ -262,14 +324,74 @@ export default function PhotoMap({ userId }: { userId: string }) {
           return;
         }
 
-        setSelectedPhoto({
-          id: properties.id,
-          storage_path: properties.storage_path,
-          imageUrl: data.signedUrl,
-          ai_description: properties.ai_description,
-          latitude: coordinates[1],
-          longitude: coordinates[0],
-        });
+        const signedUrl = data.signedUrl;
+        const fileName =
+          properties.storage_path.split("/").pop() ?? "Photo";
+
+        // Opens the existing details panel, scrolled to the comments.
+        const openComments = () => {
+          activePopup?.remove();
+          setSelectedPhoto({
+            id: properties.id,
+            storage_path: properties.storage_path,
+            imageUrl: signedUrl,
+            ai_description: properties.ai_description,
+            latitude: coordinates[1],
+            longitude: coordinates[0],
+          });
+          setCommentFocusKey((key) => key + 1);
+        };
+
+        // Preview popup, built with DOM APIs (textContent, no innerHTML).
+        const content = document.createElement("div");
+        content.style.width = "240px";
+        content.style.color = "#0f172a";
+
+        const image = document.createElement("img");
+        image.src = signedUrl;
+        image.alt = fileName;
+        image.style.width = "100%";
+        image.style.height = "160px";
+        image.style.objectFit = "cover";
+        image.style.borderRadius = "6px";
+        image.style.background = "#e2e8f0";
+
+        const title = document.createElement("p");
+        title.textContent = fileName;
+        title.title = fileName;
+        title.style.margin = "8px 0";
+        title.style.fontSize = "13px";
+        title.style.fontWeight = "600";
+        title.style.overflow = "hidden";
+        title.style.textOverflow = "ellipsis";
+        title.style.whiteSpace = "nowrap";
+
+        const actions = document.createElement("div");
+        actions.style.display = "flex";
+        actions.style.gap = "8px";
+
+        const commentButton = document.createElement("button");
+        commentButton.type = "button";
+        commentButton.textContent = "Comment";
+        commentButton.style.flex = "1";
+        commentButton.style.padding = "6px 8px";
+        commentButton.style.borderRadius = "6px";
+        commentButton.style.fontSize = "13px";
+        commentButton.style.fontWeight = "600";
+        commentButton.style.cursor = "pointer";
+        commentButton.style.border = "none";
+        commentButton.style.background = "#2563eb";
+        commentButton.style.color = "#ffffff";
+        commentButton.addEventListener("click", openComments);
+
+        actions.append(commentButton);
+        content.append(image, title, actions);
+
+        activePopup?.remove();
+        activePopup = new Popup({ offset: 15, maxWidth: "280px" })
+          .setLngLat(coordinates)
+          .setDOMContent(content)
+          .addTo(map);
       });
 
 
@@ -310,7 +432,6 @@ export default function PhotoMap({ userId }: { userId: string }) {
             useRpc ? bounds : ""
           );
           setError(`Could not load photos: ${describeError(queryError)}`);
-          setPhotoCount(null);
           setLoading(false);
           return;
         }
@@ -347,7 +468,6 @@ export default function PhotoMap({ userId }: { userId: string }) {
           features,
         });
 
-        setPhotoCount(photos.length);
         setError("");
         setLoading(false);
 
@@ -383,11 +503,18 @@ export default function PhotoMap({ userId }: { userId: string }) {
         void loadPhotos();
       });
 
+      // Show newly uploaded photos without a page refresh.
+      reloadMarkers = () => void loadPhotos();
+      window.addEventListener(PHOTOS_UPLOADED_EVENT, reloadMarkers);
+
       void loadPhotos();
     });
 
     return () => {
       disposed = true;
+      if (reloadMarkers) {
+        window.removeEventListener(PHOTOS_UPLOADED_EVENT, reloadMarkers);
+      }
       map.remove();
       mapRef.current = null;
     };
@@ -422,6 +549,12 @@ export default function PhotoMap({ userId }: { userId: string }) {
         </p>
       )}
 
+      {countError && (
+        <p className="px-5 pb-3 text-sm text-red-400">
+          {countError}
+        </p>
+      )}
+
       <div
         ref={containerRef}
         className="h-[550px] w-full"
@@ -433,6 +566,7 @@ export default function PhotoMap({ userId }: { userId: string }) {
           photo={selectedPhoto}
           userId={userId}
           onClose={() => setSelectedPhoto(null)}
+          focusKey={commentFocusKey}
         />
       )}
 

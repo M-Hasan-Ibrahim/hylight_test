@@ -17,6 +17,9 @@ interface PhotoUploaderProps {
 
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
 
+/** Fired on window after at least one photo uploads; the map listens for it. */
+export const PHOTOS_UPLOADED_EVENT = "photos:uploaded";
+
 /**
  * Turns any thrown value into a readable message. Supabase errors are not
  * always Error instances: PostgREST errors are plain objects with
@@ -146,6 +149,11 @@ export default function PhotoUploader({ userId }: PhotoUploaderProps) {
     }
 
     setProgress("Upload process completed.");
+
+    if (uploadResults.some((result) => result.success)) {
+      window.dispatchEvent(new Event(PHOTOS_UPLOADED_EVENT));
+    }
+
     setFiles([]);
     setUploading(false);
   }

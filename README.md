@@ -62,8 +62,6 @@ AI processing will be independent of the upload process so that failures or dela
 
 Images will be stored in Supabase Storage rather than directly in PostgreSQL. The database will contain only image references and metadata.
 
-Original images will be retained for full-resolution viewing, while optimized thumbnails will be used for map previews. Private storage and signed URLs will control access.
-
 To support datasets of 10,000+ pictures:
 
 - **Spatial indexing:** PostGIS GiST indexes accelerate geographical queries.

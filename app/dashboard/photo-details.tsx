@@ -24,25 +24,31 @@ interface PhotoDetailsProps {
   photo: Photo;
   userId: string;
   onClose: () => void;
+  /** Changes on every Comment click, so repeating it scrolls again. */
+  focusKey?: number;
 }
 
 export default function PhotoDetails({
   photo,
   userId,
   onClose,
+  focusKey = 0,
 }: PhotoDetailsProps) {
   const [comments, setComments] = useState<Comment[]>([]);
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const panelRef = useRef<HTMLElement>(null);
+  const commentsRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Bring the panel into view when it mounts or a different photo is
-  // selected. Keyed on photo.id only, so adding comments never scrolls.
+  // Comment action: scroll to the comments and focus the textarea. Runs when
+  // the panel opens, another photo is chosen, or Comment is clicked again;
+  // comment loads/submits are not dependencies, so they never scroll.
   useEffect(() => {
-    panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [photo.id]);
+    commentsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    textareaRef.current?.focus({ preventScroll: true });
+  }, [photo.id, focusKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -110,9 +116,7 @@ export default function PhotoDetails({
   }
 
   return (
-    <section
-      ref={panelRef}
-      className="mt-6 scroll-mt-6 overflow-hidden rounded-xl border border-slate-800 bg-slate-900"
+    <section className="mt-6 overflow-hidden rounded-xl border border-slate-800 bg-slate-900"
     >
       <div className="flex items-center justify-between border-b border-slate-800 p-5">
         <div>
@@ -157,7 +161,7 @@ export default function PhotoDetails({
           )}
         </div>
 
-        <div>
+        <div ref={commentsRef} className="scroll-mt-4">
           <h3 className="text-lg font-semibold text-white">
             Comments ({comments.length})
           </h3>
@@ -197,6 +201,7 @@ export default function PhotoDetails({
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-3">
             <textarea
+              ref={textareaRef}
               value={content}
               onChange={(event) => setContent(event.target.value)}
               placeholder="Write a comment..."
@@ -226,5 +231,6 @@ export default function PhotoDetails({
         </div>
       </div>
     </section>
+
   );
 }
